@@ -1,30 +1,31 @@
 /**
  * ShareBar — the share controls on the final Trophy Card.
  *
- * Three ways out, all pointing at the public story + the server-rendered OG
- * image (`/api/og/:username`, built by the Worker):
- *   - "Share your year ↗"  : X / Twitter intent URL with cheeky text + the story link
- *   - native "Share…"      : Web Share API; attaches the OG image file when the
- *                            platform supports canShare({files}), else shares the URL
- *   - "Save image"         : fetch the OG PNG and trigger a download
+ *   - "Share your year ↗" : X intent with cheeky text + the story link
+ *   - native "Share…"     : Web Share API; attaches the rendered card image when
+ *                           the platform supports canShare({files}), else the link
+ *   - "Save image"        : downloads the rendered 1080x1350 card (card-image.ts)
  * Plus "Replay ↺" to re-run the story from the top.
  *
- * No bare alert()/confirm() — feedback runs through the app's toast system.
+ * Shared links carry utm_source=<platform>&utm_medium=share so the admin
+ * dashboard can tell which shares bring people back. Every button is tracked.
  */
 
 import { useEffect, useState } from 'react'
 import { useToast } from '../ui'
+import { track } from '../../lib/track'
+import { renderCardImage } from '../../lib/wrapped/card-image'
+import type { WrappedStats } from '../../lib/wrapped/types'
 
 const MONO = "'JetBrains Mono', monospace"
 
 interface ShareBarProps {
-  username: string
-  year: number
-  personalityName: string
+  stats: WrappedStats
   onReplay: () => void
 }
 
-export function ShareBar({ username, year, personalityName, onReplay }: ShareBarProps) {
+export function ShareBar({ stats, onReplay }: ShareBarProps) {
+  const { username, year } = stats
   const { success, error, info } = useToast()
   const [canNativeShare, setCanNativeShare] = useState(false)
 
@@ -32,42 +33,41 @@ export function ShareBar({ username, year, personalityName, onReplay }: ShareBar
     setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function')
   }, [])
 
-  const storyUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/${username}` : `/${username}`
-  const ogUrl = `/api/og/${encodeURIComponent(username)}`
-  const persona = personalityName.toLowerCase()
+  const storyUrl = (platform: string) =>
+    `${window.location.origin}/${username}?utm_source=${platform}&utm_medium=share`
+  const persona = stats.personality.name.toLowerCase()
   const tweetText = `My GitHub Wrapped ${year}: turns out I'm ${persona}. What did your year in code look like?`
+  const fileName = `github-wrapped-${username}-${year}.png`
 
   function shareToX() {
-    const intent = `https://twitter.com/intent/tweet?text=${encodeURIComponent(tweetText)}&url=${encodeURIComponent(storyUrl)}`
+    track('click', { target: 'share_x', username })
+    const intent = `https://twitter.com/intent/tweet?text=${encodeURIComponent(tweetText)}&url=${encodeURIComponent(storyUrl('x'))}`
     window.open(intent, '_blank', 'noopener,noreferrer')
   }
 
   async function nativeShare() {
+    track('click', { target: 'share_native', username })
+    const url = storyUrl('share_sheet')
     try {
-      // Prefer sharing the actual card image where the platform allows it.
+      // Prefer sharing the card image itself where the platform allows it.
       if (typeof navigator.canShare === 'function') {
         try {
-          const res = await fetch(ogUrl)
-          if (res.ok) {
-            const blob = await res.blob()
-            const ext = blob.type === 'image/png' ? 'png' : 'jpg'
-            const file = new File([blob], `github-wrapped-${username}.${ext}`, { type: blob.type || 'image/png' })
-            if (navigator.canShare({ files: [file] })) {
-              await navigator.share({ files: [file], title: 'GitHub Wrapped', text: tweetText, url: storyUrl })
-              return
-            }
+          const file = new File([await renderCardImage(stats)], fileName, { type: 'image/png' })
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: 'GitHub Wrapped', text: `${tweetText} ${url}` })
+            return
           }
-        } catch {
-          /* fall through to URL share */
+        } catch (e) {
+          if ((e as DOMException)?.name === 'AbortError') return
+          /* fall through to a link share */
         }
       }
-      await navigator.share({ title: 'GitHub Wrapped', text: tweetText, url: storyUrl })
+      await navigator.share({ title: 'GitHub Wrapped', text: tweetText, url })
     } catch (e) {
       // AbortError = the user dismissed the sheet; not worth a toast.
       if ((e as DOMException)?.name !== 'AbortError') {
         try {
-          await navigator.clipboard?.writeText(storyUrl)
+          await navigator.clipboard?.writeText(url)
           info('Link copied', 'Native sharing was not available, so we copied your link instead.')
         } catch {
           info('Sharing was not available', 'Use "Share your year" to post it instead.')
@@ -77,22 +77,19 @@ export function ShareBar({ username, year, personalityName, onReplay }: ShareBar
   }
 
   async function saveImage() {
+    track('click', { target: 'save_image', username })
     try {
-      const res = await fetch(ogUrl)
-      if (!res.ok) throw new Error(String(res.status))
-      const blob = await res.blob()
-      const ext = blob.type === 'image/png' ? 'png' : 'jpg'
-      const href = URL.createObjectURL(blob)
+      const href = URL.createObjectURL(await renderCardImage(stats))
       const a = document.createElement('a')
       a.href = href
-      a.download = `github-wrapped-${username}.${ext}`
+      a.download = fileName
       document.body.appendChild(a)
       a.click()
       a.remove()
-      URL.revokeObjectURL(href)
+      setTimeout(() => URL.revokeObjectURL(href), 1000)
       success('Saved your card', 'It is in your downloads. Flex away.')
     } catch {
-      error('Card is not ready yet', 'Give it a second and try again.')
+      error('Could not draw your card', 'Give it a second and try again.')
     }
   }
 
@@ -137,7 +134,10 @@ export function ShareBar({ username, year, personalityName, onReplay }: ShareBar
 
       <button
         type="button"
-        onClick={onReplay}
+        onClick={() => {
+          track('click', { target: 'replay', username })
+          onReplay()
+        }}
         style={{ ...pillBase, color: '#fff', background: 'rgba(255,255,255,.14)', border: '1px solid rgba(255,255,255,.3)' }}
       >
         Replay ↺

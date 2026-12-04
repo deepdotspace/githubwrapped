@@ -15,6 +15,7 @@ import type { WrappedStats, WrappedResponse } from '../lib/wrapped/types'
 import { isWrappedError } from '../lib/wrapped/types'
 import { WrappedStory } from '../components/wrapped/WrappedStory'
 import { WrappedBoot, WrappedError } from '../components/wrapped/WrappedStates'
+import { track } from '../lib/track'
 
 type Status =
   | { phase: 'loading' }
@@ -42,6 +43,7 @@ export default function UsernameStory() {
         /* non-JSON body; handled as a generic error below */
       }
       if (reqId.current !== myId) return // a newer load() superseded this one
+      track('wrap', { username, status: res.status })
       if (!res.ok || !data || isWrappedError(data)) {
         const message =
           res.status === 404

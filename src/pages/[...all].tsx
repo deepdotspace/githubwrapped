@@ -2,14 +2,28 @@ import { Link } from 'react-router-dom'
 
 export default function NotFound() {
   return (
-    <div className="flex flex-col items-center justify-center h-full text-center px-4">
-      <h1 className="text-4xl font-bold text-foreground mb-2">404</h1>
-      <p className="text-muted-foreground mb-6">Page not found</p>
+    <div
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 18,
+        padding: 24,
+        textAlign: 'center',
+        background: 'radial-gradient(125% 120% at 50% 28%, #0c7a4f 0%, #064d36 45%, #02160e 100%)',
+      }}
+    >
+      <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, letterSpacing: '.3em', color: '#9bff5e' }}>// 404</div>
+      <h1 style={{ margin: 0, fontFamily: "'Bricolage Grotesque', sans-serif", fontWeight: 800, fontSize: 'clamp(40px,8vw,84px)', lineHeight: 0.9, letterSpacing: '-.03em', color: '#eaffd0' }}>
+        Nothing to wrap here.
+      </h1>
       <Link
         to="/"
-        className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 transition-opacity"
+        style={{ fontFamily: "'JetBrains Mono', monospace", fontWeight: 700, fontSize: 15, color: '#04140d', background: '#9bff5e', padding: '13px 26px', borderRadius: 999, textDecoration: 'none' }}
       >
-        Go home
+        Wrap a GitHub year →
       </Link>
     </div>
   )

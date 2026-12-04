@@ -65,3 +65,10 @@ inspector_port = 9237
 #   AUTH_JWT_ISSUER
 #   AUTH_WORKER_URL
 #   OWNER_USER_ID
+
+# First-party analytics events for the owner-only /admin dashboard
+# (src/server/analytics.ts). The table is created on first write.
+[[d1_databases]]
+binding = "ANALYTICS"
+database_name = "githubwrapped-analytics"
+database_id = "auto"

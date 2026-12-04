@@ -187,10 +187,9 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
  */
 export async function fetchContributions(
   username: string,
-  year?: number,
+  year: number,
 ): Promise<ContributionsFetch> {
-  const base = `https://github.com/users/${encodeURIComponent(username)}/contributions`
-  const url = year !== undefined ? `${base}?from=${year}-01-01&to=${year}-12-31` : base
+  const url = `https://github.com/users/${encodeURIComponent(username)}/contributions?from=${year}-01-01&to=${year}-12-31`
   const ATTEMPTS = 5
   let lastStatus = 0
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
