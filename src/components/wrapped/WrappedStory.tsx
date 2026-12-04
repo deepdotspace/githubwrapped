@@ -19,6 +19,8 @@
 import { useEffect, useRef } from 'react'
 import type { WrappedStats } from '../../lib/wrapped/types'
 import { ShareBar } from './ShareBar'
+import { MadeWithDeepSpace } from '../MadeWithDeepSpace'
+import { track } from '../../lib/track'
 
 const BRICOLAGE = "'Bricolage Grotesque', sans-serif"
 const MONO = "'JetBrains Mono', monospace"
@@ -76,6 +78,7 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
       persoName: q('persoName'), mosaic: q('mosaic'), mosaic2: q('mosaic2'),
       speech: q('speech'), bob: q('mascotBob'), bgTop: q('bgTop'), bgBot: q('bgBot'), antTip: q('antTip'),
       eyeLr: q('eyeLr'), eyeRr: q('eyeRr'), mouth: q('mouth'), prop: q('prop'), burst: q('burst'),
+      mascot: q('mascot'),
     }
     if (!E.bgA || !E.bgB || !E.field) return
     const bgA = E.bgA, bgB = E.bgB, field = E.field
@@ -363,9 +366,13 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
       setTimeout(() => { el.style.transition = 'filter .65s ease'; el.style.filter = 'blur(0px)' }, delay)
     }
 
+    let finished = false
     function activate(i: number) {
       if (cur === i) return; cur = i
       setMascot(i)
+      // On phones the mascot would sit on top of the share buttons; CSS hides it there.
+      if (E.mascot) E.mascot.dataset.end = String(i === nSec - 1)
+      if (i === nSec - 1 && !finished) { finished = true; track('finish', { username: stats.username }) }
       if (i === 1) countTo(E.statNum, stats.totalContributions, 1900)
       else if (i === 2) buildCalendar()
       else if (i === 3) countTo(E.streakNum, stats.longestStreak, 1300)
@@ -481,6 +488,7 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
     const intro = q('intro')
     const dismiss = () => {
       if (gone || !intro) return; gone = true
+      track('play', { username: stats.username })
       // Stop the intro avatar's continuous canvas-redraw loop the moment the intro
       // is dismissed, so it stops burning the main thread behind the whole scroll.
       avStopped = true
@@ -659,7 +667,8 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
 
         {/* 10 Trophy Card */}
         <section data-sec={10} data-screen-label="11 Trophy Card" style={{ position: 'relative', height: '100vh', scrollSnapAlign: 'start', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', padding: 'clamp(18px,4vw,56px)' }}>
-          <div data-content="" style={{ willChange: 'transform,opacity', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+          <div data-content="" style={{ willChange: 'transform,opacity' }}>
+            <div className="gwTrophy" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
             <div style={{ position: 'relative', width: 'min(430px,86vw)', borderRadius: 30, padding: '30px 28px', overflow: 'hidden', background: 'linear-gradient(158deg, rgba(255,255,255,.2), rgba(255,255,255,.06))', border: '1px solid rgba(255,255,255,.3)', boxShadow: '0 40px 100px -24px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.4)', backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)' }}>
               <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(110deg, transparent 32%, rgba(255,255,255,.28) 50%, transparent 68%)', backgroundSize: '250% 100%', animation: 'shimmer 4.8s linear infinite', pointerEvents: 'none' }} />
               <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -675,7 +684,7 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
                   <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', background: '#140a2e', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><div data-id="mosaic2" /></div>
                 </div>
               </div>
-              <div style={{ position: 'relative', fontFamily: BRICOLAGE, fontWeight: 800, fontSize: 34, lineHeight: .92, letterSpacing: '-.02em', marginTop: 20, background: 'linear-gradient(100deg,#7af9ff,#c9a3ff,#ff8ac4)', WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent', color: '#eafcff' }}>{stats.personality.name}</div>
+              <div style={{ position: 'relative', fontFamily: BRICOLAGE, fontWeight: 800, fontSize: 'clamp(26px,8vw,34px)', lineHeight: .92, letterSpacing: '-.02em', marginTop: 20, background: 'linear-gradient(100deg,#7af9ff,#c9a3ff,#ff8ac4)', WebkitBackgroundClip: 'text', backgroundClip: 'text', WebkitTextFillColor: 'transparent', color: '#eafcff' }}>{stats.personality.name}</div>
               {!stats.isQuietYear && (
                 <div style={{ position: 'relative', fontFamily: SPACE, fontSize: 12.5, color: 'rgba(255,255,255,.82)', marginTop: 6 }}>{stats.personality.axes.join(' · ')}</div>
               )}
@@ -689,11 +698,11 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
               </div>
             </div>
             <ShareBar
-              username={stats.username}
-              year={stats.year}
-              personalityName={stats.personality.name}
+              stats={stats}
               onReplay={() => scrollerRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
             />
+            <MadeWithDeepSpace placement="story_end" style={{ marginTop: 18 }} />
+            </div>
           </div>
         </section>
       </div>
@@ -705,7 +714,7 @@ export function WrappedStory({ stats }: { stats: WrappedStats }) {
         <div data-id="prog" style={{ height: '100%', width: 0, background: 'linear-gradient(90deg,#9bff5e,#00e5ff,#ff2e7e)', transition: 'width .15s linear' }} />
       </div>
 
-      <div style={{ position: 'absolute', right: 'clamp(14px,3vw,42px)', bottom: 'clamp(14px,3vw,36px)', zIndex: 50, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, pointerEvents: 'none' }}>
+      <div data-id="mascot" className="gwMascot" style={{ position: 'absolute', right: 'clamp(14px,3vw,42px)', bottom: 'clamp(14px,3vw,36px)', zIndex: 50, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 10, pointerEvents: 'none' }}>
         <div data-id="speech" style={{ fontFamily: MONO, fontSize: 12.5, color: '#13131a', background: '#fff', padding: '9px 14px', borderRadius: '14px 14px 4px 14px', boxShadow: '0 10px 28px rgba(0,0,0,.3)', maxWidth: 210, lineHeight: 1.35, transition: 'opacity .35s,transform .35s' }}>booting up your year...</div>
         <div data-id="mascotBob" style={{ animation: 'bob 3.4s ease-in-out infinite', filter: 'drop-shadow(0 12px 16px rgba(0,0,0,.32))' }}>
           <svg width={132} height={150} viewBox="0 0 132 150">
@@ -785,7 +794,11 @@ const STORY_CSS = `
 .coverShift{margin-top:clamp(40px,6.5vh,88px)}
 .coverPortrait{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:clamp(12px,1.4vw,18px);text-align:center}
 .coverPortrait canvas{width:clamp(196px,21vw,288px);height:clamp(196px,21vw,288px);border-radius:50%;box-shadow:0 26px 80px rgba(0,0,0,.45),0 0 0 6px rgba(155,255,94,.16)}
+@media(max-height:760px){.gwTrophy{zoom:.84}}
+@media(max-height:640px){.gwTrophy{zoom:.74}}
 @media(max-width:760px){
+.gwMascot{transform:scale(.64);transform-origin:bottom right;transition:opacity .3s}
+.gwMascot[data-end=true]{opacity:0}
 .coverWrap{flex-direction:column;gap:clamp(22px,5vw,34px);text-align:center}
 .coverText{text-align:center}
 .coverSub{margin-left:auto;margin-right:auto}

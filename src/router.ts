@@ -7,6 +7,7 @@ export type Path =
   | `*`
   | `/`
   | `/:username`
+  | `/admin`
   | `/api-status`
   | `/home`
   | `/settings`

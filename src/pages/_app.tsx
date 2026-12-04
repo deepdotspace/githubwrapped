@@ -5,13 +5,22 @@
  * Providers → auth gate → nav + page outlet.
  */
 
-import { Suspense, type ReactNode } from 'react'
-import { Outlet, useRouteError } from 'react-router-dom'
+import { Suspense, useEffect, type ReactNode } from 'react'
+import { Outlet, useLocation, useRouteError } from 'react-router-dom'
 import { DeepSpaceAuthProvider, useAuthStatus } from 'deepspace'
 import { RecordProvider, RecordScope } from 'deepspace'
 import { ErrorScreen, ToastProvider } from '../components/ui'
 import { SCOPE_ID } from '../constants'
 import { schemas } from '../schemas'
+import { track } from '../lib/track'
+
+/** One `view` event per route the visitor lands on. The owner's /admin is not counted. */
+function usePageViews() {
+  const { pathname } = useLocation()
+  useEffect(() => {
+    if (!pathname.startsWith('/admin')) track('view')
+  }, [pathname])
+}
 
 /** A dark, on-brand boot screen — no scaffold chrome. The story is full-bleed. */
 function BootScreen() {
@@ -26,6 +35,7 @@ function BootScreen() {
 }
 
 export default function App() {
+  usePageViews()
   return (
     <ToastProvider>
       <DeepSpaceAuthProvider>

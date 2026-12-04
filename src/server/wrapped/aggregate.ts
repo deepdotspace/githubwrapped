@@ -29,16 +29,13 @@ const LANGUAGE_REPO_LIMIT = 6
 export async function buildWrappedStats(
   env: GithubEnv,
   username: string,
-  yearParam?: number,
+  year: number,
 ): Promise<WrappedStats | WrappedError> {
   if (!isValidUsername(username)) {
     return { error: 'Invalid GitHub username.', code: 'BAD_INPUT' }
   }
 
-  const year = yearParam ?? new Date().getUTCFullYear()
-  const scopedYear = yearParam !== undefined ? yearParam : undefined
-
-  const contrib = await fetchContributions(username, scopedYear)
+  const contrib = await fetchContributions(username, year)
   if (contrib.status === 404) {
     return { error: `No GitHub user named "${username}".`, code: 'NOT_FOUND' }
   }
@@ -49,7 +46,10 @@ export async function buildWrappedStats(
     return { error: 'GitHub did not respond. Try again in a moment.', code: 'UPSTREAM' }
   }
 
-  const calendar = parseContributions(contrib.html)
+  // The year-scoped graph runs Jan 1 - Dec 31; days after today are empty
+  // placeholders that would dilute the active-day ratio, so they are dropped.
+  const today = new Date().toISOString().slice(0, 10)
+  const calendar = parseContributions(contrib.html).filter((d) => d.date <= today)
   if (calendar.length === 0) {
     return { error: 'Could not read the contribution graph.', code: 'UPSTREAM' }
   }

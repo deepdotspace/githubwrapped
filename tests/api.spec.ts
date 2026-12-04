@@ -27,5 +27,37 @@ test.describe('GitHub Wrapped API', () => {
     expect(body.personality?.name).toBeTruthy()
     expect(Array.isArray(body.calendar)).toBeTruthy()
     expect(body.cardStats?.length).toBe(4)
+    // The story covers one calendar year, never GitHub's rolling 12-month window.
+    const years = new Set((body.calendar as Array<{ date: string }>).map((d) => d.date.slice(0, 4)))
+    expect([...years]).toEqual([String(body.year)])
+  })
+})
+
+test.describe('Analytics', () => {
+  test('the beacon accepts a known event type', async ({ request }) => {
+    const res = await request.post('/api/t', { data: { type: 'view', vid: 'test-visitor', path: '/', source: 'api-test' } })
+    expect(res.status()).toBe(204)
+  })
+
+  test('the beacon rejects an unknown event type', async ({ request }) => {
+    const res = await request.post('/api/t', { data: { type: 'drop_table' } })
+    expect(res.status()).toBe(400)
+  })
+
+  test('the beacon rejects a null body', async ({ request }) => {
+    const res = await request.post('/api/t', { data: 'null', headers: { 'Content-Type': 'application/json' } })
+    expect(res.status()).toBe(400)
+  })
+
+  test('admin stats require sign-in', async ({ request }) => {
+    const res = await request.get('/api/admin/stats')
+    expect(res.status()).toBe(401)
+  })
+})
+
+test.describe('Removed scaffold routes', () => {
+  test('there is no anonymous owner-billed integration proxy', async ({ request }) => {
+    const res = await request.post('/api/integrations/anthropic/chat', { data: {} })
+    expect(res.status()).toBe(404)
   })
 })

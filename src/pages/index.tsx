@@ -9,6 +9,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { MadeWithDeepSpace } from '../components/MadeWithDeepSpace'
 
 const BRICOLAGE = "'Bricolage Grotesque', sans-serif"
 const MONO = "'JetBrains Mono', monospace"
@@ -21,6 +22,8 @@ const LANDING_CSS = `
 @keyframes gwHint{0%,100%{transform:translateY(0);opacity:.55}50%{transform:translateY(6px);opacity:1}}
 @keyframes gwGlow{0%,100%{box-shadow:0 0 0 3px rgba(155,255,94,.18),0 18px 50px -12px rgba(0,40,20,.6)}50%{box-shadow:0 0 0 3px rgba(155,255,94,.34),0 18px 50px -12px rgba(0,40,20,.6)}}
 .gw-input::placeholder{color:rgba(4,20,13,.45)}
+.gw-foot{position:absolute;left:0;right:0;bottom:clamp(16px,3vw,30px)}
+@media(max-height:760px){.gw-foot{position:relative;bottom:auto;margin-top:36px}}
 `
 
 /** Sanitize a raw input into a GitHub-shaped handle (strip @, spaces, url bits). */
@@ -229,22 +232,19 @@ export default function Landing() {
       </div>
 
       <div
-        aria-hidden
+        className="gw-foot"
         style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 'clamp(18px,3vw,32px)',
           zIndex: 1,
-          textAlign: 'center',
-          fontFamily: MONO,
-          fontSize: 12,
-          letterSpacing: '.12em',
-          color: '#04231b',
-          opacity: 0.7,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: 10,
         }}
       >
-        no login · public GitHub data only
+        <MadeWithDeepSpace placement="landing" />
+        <div style={{ fontFamily: MONO, fontSize: 12, letterSpacing: '.12em', color: '#04231b', opacity: 0.7 }}>
+          no login · public GitHub data only
+        </div>
       </div>
     </div>
   )
