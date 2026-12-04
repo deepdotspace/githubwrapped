@@ -6,17 +6,18 @@
  * Handles:
  *   - WebSocket → app's own RecordRoom DO (real-time data)
  *   - Auth proxy → auth-worker (same-origin cookies)
- *   - Integration proxy → api-worker (LLM, search, etc.)
- *   - AI chat (Vercel AI SDK + DeepSpace proxy)
- *   - Server actions (app-defined, bypass user RBAC)
- *   - Scoped R2 file storage
- *   - HMAC-authenticated cron
- *   - Static asset serving with SPA fallback
+ *   - GitHub Wrapped data + share image (/api/wrapped, /api/og), GitHub
+ *     called server-side only, billed to the owner, rate-limited per IP
+ *   - First-party analytics (/api/t) and the owner-only /api/admin/stats
+ *   - Static asset serving with SPA fallback + per-user Open Graph meta
+ *
+ * There is deliberately no generic integration proxy, server-action, AI chat
+ * or file route: the app does not use them, and an anonymous public app would
+ * otherwise expose owner-billed integrations to anyone.
  */
 
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { getCookie } from 'hono/cookie'
 import {
   verifyJwt,
   apiWorkerFetch,
@@ -24,6 +25,8 @@ import {
   authWorkerFetch,
   authenticatedRoomRequest,
   resolveAppRole as sdkResolveAppRole,
+  socialSignInStart,
+  socialSignInComplete,
 } from 'deepspace/worker'
 import type { JwtVerifierConfig, VerifyResult } from 'deepspace/worker'
 
@@ -51,13 +54,10 @@ function resolveAppRole(env: Env, userId: string) {
   )
 }
 import { RecordRoom, YjsRoom, CanvasRoom, PresenceRoom, CronRoom, JobRoom } from 'deepspace/worker'
-import type { Job, JobContext, ActionTools, ActionResult, DOManifest, DOBindings } from 'deepspace/worker'
-import { actions } from './src/actions/index.js'
+import type { Job, JobContext, DOManifest, DOBindings } from 'deepspace/worker'
 import { tasks as cronTasks, runTask as runCronTask } from './src/cron.js'
 import { runJob } from './src/jobs.js'
 import { schemas } from './src/schemas.js'
-import { integrations } from './src/integrations.js'
-import { registerAiChatRoutes } from './src/ai/chat-routes.js'
 import { buildWrappedStats, isValidUsername } from './src/server/wrapped/aggregate.js'
 import { isWrappedError, type WrappedStats, type WrappedError } from './src/lib/wrapped/types.js'
 import { defaultWrappedYear } from './src/lib/wrapped/year.js'
@@ -222,53 +222,10 @@ async function resolveAuth(req: Request, env: Env): Promise<VerifyResult | null>
 // Social OAuth redirect + code exchange
 // ---------------------------------------------------------------------------
 
-// The auth worker always returns to the app's origin, so a same-site path to
-// land on afterwards (?next=/admin) rides along in a short-lived cookie.
-const NEXT_COOKIE = 'gw_next'
-
-function safeNextPath(raw: string | undefined | null): string | null {
-  return raw && /^\/[A-Za-z0-9\-._~/]*$/.test(raw) && !raw.startsWith('//') ? raw : null
-}
-
-app.get('/api/auth/social-redirect', (c) => {
-  const provider = c.req.query('provider')
-  if (!provider) return c.json({ error: 'Missing provider' }, 400)
-
-  const appOrigin = new URL(c.req.url).origin
-  const authOrigin = new URL(c.env.AUTH_WORKER_URL).origin
-  const next = safeNextPath(c.req.query('next'))
-
-  const res = c.redirect(
-    `${authOrigin}/login/social?provider=${encodeURIComponent(provider)}&returnTo=${encodeURIComponent(appOrigin)}`,
-  )
-  if (next) {
-    res.headers.append('Set-Cookie', `${NEXT_COOKIE}=${encodeURIComponent(next)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`)
-  }
-  return res
-})
-
-app.get('/api/auth/oauth-complete', async (c) => {
-  const next = safeNextPath(getCookie(c, NEXT_COOKIE)) ?? ''
-  const headers = new Headers({ Location: new URL(c.req.url).origin + next })
-  headers.append('Set-Cookie', `${NEXT_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`)
-
-  const code = c.req.query('code')
-  if (code) {
-    const res = await authWorkerFetch(c.env, '/api/auth/exchange-code', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
-    })
-    const sessionToken = res.ok ? ((await res.json()) as { sessionToken?: string }).sessionToken : undefined
-    if (sessionToken) {
-      headers.append(
-        'Set-Cookie',
-        `__Secure-better-auth.session_token=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
-      )
-    }
-  }
-  return new Response(null, { status: 302, headers })
-})
+// GitHub / Google sign-in round trip. The SDK remembers the page sign-in
+// started on (signIn.social sends it as `next`) and lands back there.
+app.get('/api/auth/social-redirect', (c) => socialSignInStart(c.req.raw, c.env))
+app.get('/api/auth/oauth-complete', (c) => socialSignInComplete(c.req.raw, c.env, { home: '/' }))
 
 app.all('/api/auth/sign-out', async (c) => {
   try {
@@ -337,97 +294,6 @@ app.all('/api/debug/*', async (c) => {
   // Forward verbatim, preserving method, headers, body, and the full URL
   // (the DO's debug handler dispatches on url.pathname).
   return stub.fetch(c.req.raw)
-})
-
-// ---------------------------------------------------------------------------
-// Integrations proxy → api-worker
-// ---------------------------------------------------------------------------
-
-app.get('/api/integrations', async (c) => {
-  try {
-    const res = await apiWorkerFetch(c.env, '/api/integrations')
-    return new Response(res.body, { status: res.status, headers: res.headers })
-  } catch {
-    return c.json({ error: 'Failed to fetch integration catalog' }, 502)
-  }
-})
-
-// OAuth: per-user connection status. Always user-billed — must forward caller's JWT.
-app.get('/api/integrations/status', async (c) => {
-  const auth = await resolveAuth(c.req.raw, c.env)
-  if (!auth) return c.json({ error: 'Sign in required' }, 401)
-  const token = c.req.header('Authorization')?.slice(7)
-  try {
-    const res = await apiWorkerFetch(c.env, '/api/integrations/status', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    return new Response(res.body, { status: res.status, headers: res.headers })
-  } catch {
-    return c.json({ error: 'Status proxy failed' }, 502)
-  }
-})
-
-// OAuth: disconnect a provider for the calling user. Always user-billed.
-app.delete('/api/integrations/oauth/:provider/disconnect', async (c) => {
-  const auth = await resolveAuth(c.req.raw, c.env)
-  if (!auth) return c.json({ error: 'Sign in required' }, 401)
-  const token = c.req.header('Authorization')?.slice(7)
-  const provider = c.req.param('provider')
-  try {
-    const res = await apiWorkerFetch(
-      c.env,
-      `/api/integrations/oauth/${encodeURIComponent(provider)}/disconnect`,
-      {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      },
-    )
-    return new Response(res.body, { status: res.status, headers: res.headers })
-  } catch {
-    return c.json({ error: 'Disconnect proxy failed' }, 502)
-  }
-})
-
-app.all('/api/integrations/:name/:endpoint', async (c) => {
-  const integrationName = c.req.param('name')
-  const billingMode = integrations[integrationName]?.billing ?? 'developer'
-
-  const auth = await resolveAuth(c.req.raw, c.env)
-  if (!auth && billingMode === 'user') {
-    return c.json({ error: 'Sign in required for this integration' }, 401)
-  }
-
-  const target = `/api/integrations/${integrationName}/${c.req.param('endpoint')}`
-
-  const headers: Record<string, string> = {
-    'Content-Type': c.req.header('Content-Type') ?? 'application/json',
-  }
-
-  // Pick the JWT whose subject is the user we want billed:
-  //   - developer-billed → the app owner (via APP_OWNER_JWT)
-  //   - user-billed      → the caller (forward their Bearer token)
-  // The api-worker bills the JWT subject; it does not accept any
-  // client-supplied billing override.
-  if (billingMode === 'developer') {
-    headers['Authorization'] = `Bearer ${c.env.APP_OWNER_JWT}`
-  } else {
-    const token = c.req.header('Authorization')?.slice(7)
-    if (token) headers['Authorization'] = `Bearer ${token}`
-  }
-
-  const hasBody = c.req.method !== 'GET' && c.req.method !== 'HEAD'
-  const body = hasBody ? await c.req.text() : undefined
-
-  try {
-    const res = await apiWorkerFetch(c.env, target, {
-      method: c.req.method,
-      headers,
-      body,
-    })
-    return new Response(res.body, { status: res.status, headers: res.headers })
-  } catch {
-    return c.json({ error: 'Integration proxy failed' }, 502)
-  }
 })
 
 // ---------------------------------------------------------------------------
@@ -613,95 +479,6 @@ app.get(
   '/ws/jobs/:roomId',
   wsRoute((env) => env.JOB_ROOMS),
 )
-
-// ---------------------------------------------------------------------------
-// Server actions
-// ---------------------------------------------------------------------------
-
-app.post('/api/actions/:name', async (c) => {
-  const auth = await resolveAuth(c.req.raw, c.env)
-  if (!auth) return c.json({ error: 'Unauthorized' }, 401)
-  const name = c.req.param('name')
-  const action = actions[name]
-  if (!action) return c.json({ error: 'Action not found' }, 404)
-  const params = await c.req.json<Record<string, unknown>>()
-  const callerJwt = c.req.header('Authorization')!.slice(7)
-  const tools = createActionTools(c.env, auth.userId, callerJwt)
-  const result = await action({ userId: auth.userId, params, tools, env: c.env, callerJwt })
-  return c.json(result as unknown as Record<string, unknown>)
-})
-
-// ---------------------------------------------------------------------------
-// AI chat — multi-turn tool-use via Vercel AI SDK + DeepSpace proxy
-// ---------------------------------------------------------------------------
-
-// Routes implementation lives in `src/ai/chat-routes.ts` to keep this file
-// focused on app-level wiring. `resolveAuth` is passed in to avoid a runtime
-// circular import (chat-routes imports `Env`/`AppContext` as types only).
-registerAiChatRoutes(app, resolveAuth)
-
-// ---------------------------------------------------------------------------
-// Scoped R2 files → platform-worker
-//
-// The app has no local R2 binding by design; the platform-worker holds a
-// shared `APP_FILES` bucket and scopes keys per-app via the `?scope=`
-// query string:
-//
-//   POST   /api/files/upload?scope=app    → uploads under apps/<APP_NAME>/
-//   POST   /api/files/upload              → uploads under apps/<APP_NAME>/users/<userId>/
-//   GET    /api/files                     → list (same scoping)
-//   GET    /api/files/<key>               → public read (no auth)
-//   DELETE /api/files/<key>               → delete (auth required, scope-checked)
-//
-// Use `?scope=app` for content that belongs to the app as a whole (library
-// preview images, AI-generated assets, etc.). Use the default user scope
-// for per-user uploads (avatars, project assets). All write paths require
-// a signed user JWT; reads are public.
-// ---------------------------------------------------------------------------
-
-app.all('/api/files/*', async (c) => {
-  const auth = await resolveAuth(c.req.raw, c.env)
-  const userId = auth?.userId ?? null
-
-  const url = new URL(c.req.url)
-  const platformUrl = new URL(c.req.url)
-  platformUrl.pathname = url.pathname.replace('/api/files', '/internal/files')
-
-  const headers = new Headers(c.req.raw.headers)
-  // Strip any caller-supplied identity before re-asserting from the verified
-  // JWT. platform-worker trusts `x-user-id` (gated by the HMAC'd app-identity
-  // token) to scope `?scope=self` keys, so leaking a spoofed header here would
-  // let an unauthenticated browser read another user's files.
-  headers.delete('x-user-id')
-  headers.set('x-app-identity-token', c.env.APP_IDENTITY_TOKEN)
-  headers.set('x-app-id', c.env.DEEPSPACE_APP_ID)
-  if (userId) headers.set('x-user-id', userId)
-
-  const resp = await platformWorkerFetch(
-    c.env,
-    new Request(platformUrl.toString(), {
-      method: c.req.method,
-      headers,
-      body: c.req.raw.body,
-    }),
-  )
-
-  // Rewrite URLs in JSON responses to use the app's origin
-  const contentType = resp.headers.get('content-type') ?? ''
-  if (contentType.includes('application/json')) {
-    const body = (await resp.json()) as Record<string, unknown>
-    const rewriteUrl = (u: string) => u.replace(/^https?:\/\/[^/]+/, url.origin)
-    if (typeof body.url === 'string') body.url = rewriteUrl(body.url)
-    if (Array.isArray(body.files)) {
-      for (const f of body.files as Array<Record<string, unknown>>) {
-        if (typeof f.url === 'string') f.url = rewriteUrl(f.url)
-      }
-    }
-    return c.json(body, resp.status as any)
-  }
-
-  return new Response(resp.body, { status: resp.status, headers: resp.headers })
-})
 
 // ---------------------------------------------------------------------------
 // /_deepspace/* — same-origin proxy to api-worker for authenticated SDK
@@ -1070,67 +847,6 @@ app.get('*', async (c) => {
   const indexReq = new Request(new URL('/', url).toString(), c.req.raw)
   return c.env.ASSETS.fetch(indexReq)
 })
-
-// =============================================================================
-// Action Tools — route to app's own RecordRoom DO
-// =============================================================================
-
-function createActionTools(env: Env, userId: string, callerJwt: string): ActionTools {
-  const stub = env.RECORD_ROOMS.get(env.RECORD_ROOMS.idFromName(`app:${env.APP_NAME}`))
-
-  // Internal helper — DO returns `ActionResult<unknown>`. Callers below
-  // cast to the precisely-typed result for each operation. The cast is
-  // safe because the wire shape is set by the SDK's tools-api handler.
-  async function execTool<TData>(
-    tool: string,
-    params: Record<string, unknown>,
-  ): Promise<ActionResult<TData>> {
-    const res = await stub.fetch(new Request('https://internal/api/tools/execute', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-User-Id': userId,
-        'X-App-Action': 'true',
-      },
-      body: JSON.stringify({ tool, params }),
-    }))
-    return res.json() as Promise<ActionResult<TData>>
-  }
-
-  async function callIntegration<T>(
-    endpoint: string,
-    data?: unknown,
-  ): Promise<ActionResult<T>> {
-    const integrationName = endpoint.split('/')[0]
-    const billingMode = integrations[integrationName]?.billing ?? 'developer'
-
-    // Use the owner JWT for developer-billed calls, the caller's JWT otherwise.
-    // The api-worker bills the JWT subject — no client-supplied override.
-    const jwt = billingMode === 'developer' ? env.APP_OWNER_JWT : callerJwt
-
-    const res = await apiWorkerFetch(env, `/api/integrations/${endpoint}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${jwt}`,
-      },
-      body: JSON.stringify(data ?? {}),
-    })
-    return res.json() as Promise<ActionResult<T>>
-  }
-
-  return {
-    create: (collection, data, recordId) =>
-      execTool('records.create', { collection, data, recordId }),
-    update: (collection, recordId, data) =>
-      execTool('records.update', { collection, recordId, data }),
-    remove: (collection, recordId) => execTool('records.delete', { collection, recordId }),
-    get: (collection, recordId) => execTool('records.get', { collection, recordId }),
-    query: (collection, options) => execTool('records.query', { collection, ...options }),
-    integration: callIntegration,
-    registerUser: (opts) => execTool('users.register', { ...opts }),
-  }
-}
 
 // On an unexpected throw, return a clean envelope. The real error/stack is only
 // exposed behind ?__debug=1 (never leaked to normal callers).

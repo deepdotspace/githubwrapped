@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
-import { getAuthToken, signOut, useAuth } from 'deepspace'
+import { getAuthToken, signIn, signOut, useAuth } from 'deepspace'
 import type { AdminStats } from '../server/analytics'
 import { isTrackingOptedOut, setTrackingOptOut } from '../lib/track'
 
@@ -50,12 +50,12 @@ export default function AdminPage() {
 
 function SignIn() {
   const button = (provider: 'github' | 'google', label: string) => (
-    <a
-      href={`/api/auth/social-redirect?provider=${provider}&next=/admin`}
+    <button
+      onClick={() => void signIn.social({ provider })}
       style={{ ...pill, background: provider === 'github' ? ACCENT : 'transparent', color: provider === 'github' ? '#04140d' : INK, border: `1px solid ${provider === 'github' ? ACCENT : 'rgba(234,255,208,.3)'}` }}
     >
       {label}
-    </a>
+    </button>
   )
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, textAlign: 'center' }}>
