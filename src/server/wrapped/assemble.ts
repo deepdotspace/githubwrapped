@@ -137,13 +137,8 @@ export function assembleWrappedStats(input: AssembleInput): WrappedStats {
   const signals: PersonalitySignals = {
     weekendShare: derived.weekendShare,
     longestStreak: derived.longestStreak,
-    activeDays: derived.activeDays,
-    calendarDays: calendar.length,
-    busiestDayCount: derived.busiestDay?.count ?? 0,
-    totalContributions: derived.totalContributions,
     reposCreatedThisYear: reposThisYear,
-    ownedNonForkRepos: nonFork.length,
-    distinctPrimaryLanguages,
+    topLanguageShare: languages[0]?.pct ?? 0,
     isQuietYear,
   }
   const personality = resolvePersonality(signals)

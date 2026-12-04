@@ -842,7 +842,7 @@ async function getCachedStats(
   // global, so it dedups the billed GitHub calls across colos. Best-effort: any
   // KV error just falls through to a rebuild.
   const kv = (c.env as unknown as Record<string, unknown>).RATE_KV as RateKV | undefined
-  const key = `stats-y:${username.toLowerCase()}:${year}`
+  const key = `stats:v2:${username.toLowerCase()}:${year}`
   if (kv) {
     try {
       const hit = await kv.get(key)
