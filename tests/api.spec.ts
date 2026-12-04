@@ -44,8 +44,32 @@ test.describe('Analytics', () => {
     expect(res.status()).toBe(400)
   })
 
+  test('the beacon rejects a null body', async ({ request }) => {
+    const res = await request.post('/api/t', { data: 'null', headers: { 'Content-Type': 'application/json' } })
+    expect(res.status()).toBe(400)
+  })
+
   test('admin stats require sign-in', async ({ request }) => {
     const res = await request.get('/api/admin/stats')
     expect(res.status()).toBe(401)
+  })
+})
+
+test.describe('Sign-in return path', () => {
+  test('a safe next path is remembered and used after sign-in', async ({ request }) => {
+    const start = await request.get('/api/auth/social-redirect?provider=github&next=/admin', { maxRedirects: 0 })
+    expect(start.headers()['set-cookie']).toContain('gw_next=%2Fadmin')
+    const done = await request.get('/api/auth/oauth-complete', { maxRedirects: 0, headers: { Cookie: 'gw_next=%2Fadmin' } })
+    expect(done.status()).toBe(302)
+    expect(new URL(done.headers()['location']).pathname).toBe('/admin')
+  })
+
+  test('an unsafe next path is ignored', async ({ request }) => {
+    for (const next of ['//evil.com', '/%0d%0aX-Injected:1', 'https://evil.com']) {
+      const res = await request.get(`/api/auth/social-redirect?provider=github&next=${encodeURIComponent(next)}`, { maxRedirects: 0 })
+      expect(res.headers()['set-cookie'] ?? '').not.toContain('gw_next')
+    }
+    const done = await request.get('/api/auth/oauth-complete', { maxRedirects: 0, headers: { Cookie: 'gw_next=%2F%2Fevil.com' } })
+    expect(new URL(done.headers()['location']).pathname).toBe('/')
   })
 })

@@ -11,7 +11,7 @@
  * dashboard can tell which shares bring people back. Every button is tracked.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useToast } from '../ui'
 import { track } from '../../lib/track'
 import { renderCardImage } from '../../lib/wrapped/card-image'
@@ -26,18 +26,34 @@ interface ShareBarProps {
 
 export function ShareBar({ stats, onReplay }: ShareBarProps) {
   const { username, year } = stats
+  const fileName = `github-wrapped-${username}-${year}.png`
   const { success, error, info } = useToast()
   const [canNativeShare, setCanNativeShare] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  // The card file is drawn as soon as the share bar scrolls into view: iOS only
+  // allows navigator.share() while the tap is fresh, so nothing slow may run
+  // between the tap and the share call.
+  const cardFile = useRef<File | null>(null)
 
   useEffect(() => {
     setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function')
-  }, [])
+    const el = rootRef.current
+    if (!el) return
+    const io = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      io.disconnect()
+      renderCardImage(stats)
+        .then((blob) => (cardFile.current = new File([blob], fileName, { type: 'image/png' })))
+        .catch(() => {})
+    })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [stats, fileName])
 
   const storyUrl = (platform: string) =>
     `${window.location.origin}/${username}?utm_source=${platform}&utm_medium=share`
   const persona = stats.personality.name.toLowerCase()
   const tweetText = `My GitHub Wrapped ${year}: turns out I'm ${persona}. What did your year in code look like?`
-  const fileName = `github-wrapped-${username}-${year}.png`
 
   function shareToX() {
     track('click', { target: 'share_x', username })
@@ -48,21 +64,14 @@ export function ShareBar({ stats, onReplay }: ShareBarProps) {
   async function nativeShare() {
     track('click', { target: 'share_native', username })
     const url = storyUrl('share_sheet')
+    const file = cardFile.current
     try {
-      // Prefer sharing the card image itself where the platform allows it.
-      if (typeof navigator.canShare === 'function') {
-        try {
-          const file = new File([await renderCardImage(stats)], fileName, { type: 'image/png' })
-          if (navigator.canShare({ files: [file] })) {
-            await navigator.share({ files: [file], title: 'GitHub Wrapped', text: `${tweetText} ${url}` })
-            return
-          }
-        } catch (e) {
-          if ((e as DOMException)?.name === 'AbortError') return
-          /* fall through to a link share */
-        }
+      // Share the card image itself where the platform allows it, else the link.
+      if (file && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'GitHub Wrapped', text: `${tweetText} ${url}` })
+      } else {
+        await navigator.share({ title: 'GitHub Wrapped', text: tweetText, url })
       }
-      await navigator.share({ title: 'GitHub Wrapped', text: tweetText, url })
     } catch (e) {
       // AbortError = the user dismissed the sheet; not worth a toast.
       if ((e as DOMException)?.name !== 'AbortError') {
@@ -79,10 +88,11 @@ export function ShareBar({ stats, onReplay }: ShareBarProps) {
   async function saveImage() {
     track('click', { target: 'save_image', username })
     try {
-      const href = URL.createObjectURL(await renderCardImage(stats))
+      const file = cardFile.current ?? new File([await renderCardImage(stats)], fileName, { type: 'image/png' })
+      const href = URL.createObjectURL(file)
       const a = document.createElement('a')
       a.href = href
-      a.download = fileName
+      a.download = file.name
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -105,7 +115,7 @@ export function ShareBar({ stats, onReplay }: ShareBarProps) {
   }
 
   return (
-    <div style={{ display: 'flex', gap: 12, marginTop: 22, flexWrap: 'wrap', justifyContent: 'center' }}>
+    <div ref={rootRef} style={{ display: 'flex', gap: 12, marginTop: 22, flexWrap: 'wrap', justifyContent: 'center' }}>
       <button
         type="button"
         onClick={shareToX}

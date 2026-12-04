@@ -395,7 +395,7 @@ function Recent({ rows }: { rows: Row[] }) {
           .filter(Boolean)
           .join(' · ')
         return (
-          <div key={i} style={{ display: 'grid', gridTemplateColumns: '150px 70px 1fr 70px', gap: 10, color: INK, borderTop: '1px solid rgba(234,255,208,.06)', padding: '4px 0' }}>
+          <div key={i} style={{ display: 'grid', gridTemplateColumns: '150px 70px 1fr 110px', gap: 10, color: INK, borderTop: '1px solid rgba(234,255,208,.06)', padding: '4px 0' }}>
             <span style={{ color: INK_SOFT }}>{new Date(n(r.ts)).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
             <span style={{ color: ACCENT }}>{r.type}</span>
             <span style={{ wordBreak: 'break-word' }}>{detail}</span>

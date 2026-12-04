@@ -190,6 +190,8 @@ export interface Env extends DOBindings<typeof __DO_MANIFEST__> {
   ALLOW_DEBUG_ROUTES?: string
   /** First-party analytics events (src/server/analytics.ts). Provisioned by deploy via database_id = "auto". */
   ANALYTICS: D1Database
+  WRAPPED_LIMITER?: RateLimit
+  TRACK_LIMITER?: RateLimit
 }
 
 export type AppContext = { Bindings: Env }
@@ -225,7 +227,7 @@ async function resolveAuth(req: Request, env: Env): Promise<VerifyResult | null>
 const NEXT_COOKIE = 'gw_next'
 
 function safeNextPath(raw: string | undefined | null): string | null {
-  return raw && raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('\\') ? raw : null
+  return raw && /^\/[A-Za-z0-9\-._~/]*$/.test(raw) && !raw.startsWith('//') ? raw : null
 }
 
 app.get('/api/auth/social-redirect', (c) => {
@@ -246,29 +248,25 @@ app.get('/api/auth/social-redirect', (c) => {
 })
 
 app.get('/api/auth/oauth-complete', async (c) => {
-  const code = c.req.query('code')
   const next = safeNextPath(getCookie(c, NEXT_COOKIE)) ?? ''
-  const appOrigin = new URL(c.req.url).origin
+  const headers = new Headers({ Location: new URL(c.req.url).origin + next })
+  headers.append('Set-Cookie', `${NEXT_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`)
 
-  if (!code) return c.redirect(appOrigin + next)
-
-  const res = await authWorkerFetch(c.env, '/api/auth/exchange-code', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
-  })
-
-  if (!res.ok) return c.redirect(appOrigin + next)
-  const data = (await res.json()) as { sessionToken?: string }
-  if (!data.sessionToken) return c.redirect(appOrigin + next)
-  const sessionToken = data.sessionToken
-
-  const headers = new Headers({ Location: appOrigin + next })
-  headers.append(
-    'Set-Cookie',
-    `__Secure-better-auth.session_token=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
-  )
-  if (next) headers.append('Set-Cookie', `${NEXT_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`)
+  const code = c.req.query('code')
+  if (code) {
+    const res = await authWorkerFetch(c.env, '/api/auth/exchange-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    })
+    const sessionToken = res.ok ? ((await res.json()) as { sessionToken?: string }).sessionToken : undefined
+    if (sessionToken) {
+      headers.append(
+        'Set-Cookie',
+        `__Secure-better-auth.session_token=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`,
+      )
+    }
+  }
   return new Response(null, { status: 302, headers })
 })
 
@@ -798,31 +796,16 @@ type RateKV = {
 }
 
 /**
- * Per-IP cap on the anonymous, owner-billed routes (abuse guard for the GitHub
- * integration spend). Generous enough that real users never hit it; single-IP
- * enumeration bots do. Fails OPEN when RATE_KV is not provisioned (or on any KV
- * error), so it can never block a deploy.
+ * Per-IP caps from Cloudflare rate-limit bindings (wrangler.toml [[ratelimits]]):
+ * WRAPPED_LIMITER guards the owner-billed GitHub routes, TRACK_LIMITER the
+ * analytics beacon. Generous enough that real users never hit them. Fails OPEN
+ * if a binding is absent or errors, so a limiter can never take the app down.
  */
-const RATE_LIMIT_PER_MIN = 40
-
-async function rateLimited(c: WrappedCtx, bucket = 'rl', limit = RATE_LIMIT_PER_MIN): Promise<boolean> {
-  // Fails OPEN on ANY error (missing binding, KV failure, no executionCtx, etc.)
-  // so the rate limiter can never turn into a 500 on the billed routes.
+async function rateLimited(c: WrappedCtx, limiter: RateLimit | undefined): Promise<boolean> {
+  const ip = c.req.header('CF-Connecting-IP')
+  if (!limiter || !ip) return false
   try {
-    const kv = (c.env as unknown as Record<string, unknown>).RATE_KV as RateKV | undefined
-    if (!kv) return false
-    const ip = c.req.header('CF-Connecting-IP') || c.req.header('x-forwarded-for') || ''
-    if (!ip) return false
-    const key = `${bucket}:${ip}:${Math.floor(Date.now() / 60000)}`
-    const count = parseInt((await kv.get(key)) ?? '0', 10) || 0
-    if (count >= limit) return true
-    try {
-      c.executionCtx.waitUntil(kv.put(key, String(count + 1), { expirationTtl: 120 }).catch(() => {}))
-    } catch {
-      // no executionCtx available — best-effort fire-and-forget instead
-      void kv.put(key, String(count + 1), { expirationTtl: 120 }).catch(() => {})
-    }
-    return false
+    return !(await limiter.limit({ key: ip })).success
   } catch {
     return false
   }
@@ -864,7 +847,7 @@ async function getCachedStats(
 }
 
 app.get('/api/wrapped/:username', async (c) => {
-  if (await rateLimited(c)) {
+  if (await rateLimited(c, c.env.WRAPPED_LIMITER)) {
     return c.json({ error: 'Too many requests. Give it a minute.', code: 'RATE_LIMITED' }, 429)
   }
   const username = c.req.param('username')
@@ -884,7 +867,7 @@ app.get('/api/wrapped/:username', async (c) => {
 })
 
 app.get('/api/og/:username', async (c) => {
-  if (await rateLimited(c)) {
+  if (await rateLimited(c, c.env.WRAPPED_LIMITER)) {
     return c.json({ error: 'Too many requests. Give it a minute.', code: 'RATE_LIMITED' }, 429)
   }
   const username = c.req.param('username')
@@ -937,24 +920,20 @@ function record(c: WrappedCtx, event: AnalyticsEvent) {
 }
 
 app.post('/api/t', async (c) => {
-  if (await rateLimited(c, 't', 120)) return c.body(null, 204)
-  let body: Record<string, unknown>
-  try {
-    body = await c.req.json()
-  } catch {
-    return c.json({ error: 'Expected JSON.' }, 400)
-  }
-  const type = body.type as AnalyticsEvent['type']
-  if (!(CLIENT_EVENT_TYPES as readonly string[]).includes(type)) {
+  if (await rateLimited(c, c.env.TRACK_LIMITER)) return c.body(null, 204)
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+  const type = body?.type as AnalyticsEvent['type']
+  if (!body || !(CLIENT_EVENT_TYPES as readonly string[]).includes(type)) {
     return c.json({ error: 'Unknown event type.' }, 400)
   }
+  const username = clip(body.username, 39)
   record(c, {
     type,
     vid: clip(body.vid, 40),
     path: clip(body.path, 200),
-    username: clip(body.username, 39),
+    username: username && isValidUsername(username) ? username : null,
     target: clip(body.target, 40),
-    status: typeof body.status === 'number' ? body.status : null,
+    status: Number.isInteger(body.status) && (body.status as number) >= 100 && (body.status as number) < 600 ? (body.status as number) : null,
     source: clip(body.source, 60)?.toLowerCase(),
     medium: clip(body.medium, 60)?.toLowerCase(),
     campaign: clip(body.campaign, 80)?.toLowerCase(),

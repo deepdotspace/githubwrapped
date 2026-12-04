@@ -89,16 +89,17 @@ export async function recordEvent(db: AnalyticsDB, e: AnalyticsEvent): Promise<v
 
 /** Which crawler fetched a share image, from its User-Agent (null = not a known previewer). */
 export function unfurlBot(ua: string): string | null {
+  // Order matters: Telegram's and iMessage's previewers also say "Twitterbot".
   const bots: Array<[RegExp, string]> = [
+    [/TelegramBot/i, 'telegram'],
+    [/facebookexternalhit.*Twitterbot/i, 'imessage'],
     [/Twitterbot/i, 'x'],
     [/facebookexternalhit|Facebot/i, 'facebook'],
     [/LinkedInBot/i, 'linkedin'],
     [/Slackbot/i, 'slack'],
     [/Discordbot/i, 'discord'],
-    [/TelegramBot/i, 'telegram'],
     [/WhatsApp/i, 'whatsapp'],
     [/redditbot/i, 'reddit'],
-    [/Applebot|iMessage/i, 'imessage'],
     [/bot|crawler|spider|preview/i, 'other bot'],
   ]
   return bots.find(([re]) => re.test(ua))?.[1] ?? null

@@ -47,10 +47,8 @@ bindings = [
 DEEPSPACE_APP_ID = "app_01KZ4FR68658BCNNBR9M9641E1"
 APP_NAME = "githubwrapped"
 
-# Per-IP rate limiting for the anonymous, owner-billed /api/wrapped + /api/og
-# routes (abuse guard for the GitHub integration spend). id = "auto" -> DeepSpace
-# provisions and tears it down with the deploy. The worker fails OPEN if this
-# binding is ever absent, so it can never block a deploy.
+# Cache of built WrappedStats (worker.ts getCachedStats), so repeat views do not
+# re-bill GitHub. id = "auto" -> DeepSpace provisions it with the deploy.
 [[kv_namespaces]]
 binding = "RATE_KV"
 id = "auto"
@@ -72,3 +70,15 @@ inspector_port = 9237
 binding = "ANALYTICS"
 database_name = "githubwrapped-analytics"
 database_id = "auto"
+
+# Per-IP rate limits (worker.ts rateLimited). namespace_id is account-wide, so
+# these are deliberately unusual numbers that no other app will share.
+[[ratelimits]]
+name = "WRAPPED_LIMITER"
+namespace_id = "740219301"
+simple = { limit = 40, period = 60 }
+
+[[ratelimits]]
+name = "TRACK_LIMITER"
+namespace_id = "740219302"
+simple = { limit = 120, period = 60 }
